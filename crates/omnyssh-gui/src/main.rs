@@ -90,6 +90,71 @@ const _: () = assert!(!WINDOW_STATE_FLAGS.intersects(
         .union(StateFlags::DECORATIONS)
 ));
 
+/// Default and minimum logical window dimensions, matching `app.windows[0]` in
+/// `tauri.conf.json`.
+const DEFAULT_WINDOW_WIDTH: f64 = 1100.0;
+const DEFAULT_WINDOW_HEIGHT: f64 = 720.0;
+const MIN_WINDOW_WIDTH: f64 = 880.0;
+const MIN_WINDOW_HEIGHT: f64 = 560.0;
+
+/// Computes a corrected logical window size when the restored size falls outside
+/// `[MIN_WINDOW_*, monitor]` (for example, `tauri-plugin-window-state` persists
+/// physical pixels without a scale factor, so a 1x `1100x720` window restored on
+/// a 2x Retina display becomes `550x360`, which macOS `NSWindow::setContentSize:`
+/// permits below `minWidth`/`minHeight` until the user drags the window edge).
+/// Returns `None` when the current size is already valid.
+fn clamp_window_logical_size(
+    width: f64,
+    height: f64,
+    monitor: Option<(f64, f64)>,
+) -> Option<(f64, f64)> {
+    let mut target_w = if width < MIN_WINDOW_WIDTH {
+        DEFAULT_WINDOW_WIDTH
+    } else {
+        width
+    };
+    let mut target_h = if height < MIN_WINDOW_HEIGHT {
+        DEFAULT_WINDOW_HEIGHT
+    } else {
+        height
+    };
+
+    if let Some((mon_w, mon_h)) = monitor {
+        if mon_w > 0.0 && target_w > mon_w {
+            target_w = mon_w;
+        }
+        if mon_h > 0.0 && target_h > mon_h {
+            target_h = mon_h;
+        }
+    }
+
+    if (target_w - width).abs() < 1.0 && (target_h - height).abs() < 1.0 {
+        None
+    } else {
+        Some((target_w, target_h))
+    }
+}
+
+/// Ensures the window's logical size is at least `MIN_WINDOW_*` (and fits the
+/// current monitor's work area), correcting DPI-mismatched restores from
+/// `tauri-plugin-window-state`.
+fn ensure_window_size(window: &tauri::Window) {
+    let Ok(scale) = window.scale_factor() else {
+        return;
+    };
+    let Ok(inner) = window.inner_size() else {
+        return;
+    };
+    let logical = inner.to_logical::<f64>(scale);
+    let monitor = window.current_monitor().ok().flatten().map(|m| {
+        let size = m.work_area().size.to_logical::<f64>(m.scale_factor());
+        (size.width, size.height)
+    });
+    if let Some((w, h)) = clamp_window_logical_size(logical.width, logical.height, monitor) {
+        let _ = window.set_size(tauri::LogicalSize::new(w, h));
+    }
+}
+
 /// The single definition of the IPC surface. Shared by `main` (dev export +
 /// wiring) and the drift test so they can never disagree.
 fn specta_builder() -> Builder<tauri::Wry> {
@@ -285,6 +350,7 @@ fn main() {
                 // whatever the user is doing, nor out of the tray.
                 if !tray::REVEALED.swap(true, std::sync::atomic::Ordering::AcqRel) {
                     let window = webview.window();
+                    ensure_window_size(&window);
                     let _ = window.show();
                     // A window shown after build does not become key on its own everywhere.
                     let _ = window.set_focus();
@@ -294,6 +360,10 @@ fn main() {
         .setup(move |app| {
             builder.mount_events(app);
 
+            if let Some(window) = app.get_webview_window("main") {
+                ensure_window_size(&window.as_ref().window());
+            }
+
             let reveal = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(REVEAL_FALLBACK).await;
@@ -302,6 +372,7 @@ fn main() {
                 // meanwhile.
                 if !tray::REVEALED.swap(true, std::sync::atomic::Ordering::AcqRel) {
                     if let Some(window) = reveal.get_webview_window("main") {
+                        ensure_window_size(&window.as_ref().window());
                         let _ = window.show();
                     }
                 }
@@ -378,7 +449,10 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{export_bindings, should_retry_software_rendering, BINDINGS_PATH};
+    use super::{
+        clamp_window_logical_size, export_bindings, should_retry_software_rendering, BINDINGS_PATH,
+        DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH,
+    };
 
     /// The committed bindings must match a fresh export — fails loudly on drift
     /// without mutating the tracked file (tech-gui.md §0.2 acceptance, §3.3).
@@ -409,5 +483,24 @@ mod tests {
         assert!(!should_retry_software_rendering(false, false, true));
         // Both guards at once, in case one is ever dropped.
         assert!(!should_retry_software_rendering(false, true, true));
+    }
+
+    #[test]
+    fn clamp_window_size_recovers_from_retina_half_size_restore() {
+        // 1100x720 physical pixels restored on a 2x display -> 550x360 logical.
+        assert_eq!(
+            clamp_window_logical_size(550.0, 360.0, Some((1512.0, 944.0))),
+            Some((DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT))
+        );
+        // Valid custom size stays untouched.
+        assert_eq!(
+            clamp_window_logical_size(960.0, 640.0, Some((1512.0, 944.0))),
+            None
+        );
+        // Oversized window (e.g. 2x physical restored on 1x display) is clamped to monitor.
+        assert_eq!(
+            clamp_window_logical_size(2200.0, 1440.0, Some((1920.0, 1055.0))),
+            Some((1920.0, 1055.0))
+        );
     }
 }
