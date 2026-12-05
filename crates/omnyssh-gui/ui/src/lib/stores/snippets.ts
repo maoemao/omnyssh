@@ -6,6 +6,58 @@ import type { SnippetDto, SnippetResult } from '$lib/bindings';
 // on-disk source of truth (the same file the TUI reads/writes).
 export const snippets = writable<SnippetDto[]>([]);
 
+const PINNED_STORAGE_KEY = 'omnyssh.pinnedSnippets';
+
+function loadPinned(): string[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(PINNED_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePinned(list: string[]): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+/** Ordered list of pinned snippet names (persisted in localStorage). */
+export const pinnedSnippets = writable<string[]>(loadPinned());
+
+export function togglePinSnippet(name: string): void {
+  pinnedSnippets.update((list) => {
+    const next = list.includes(name) ? list.filter((n) => n !== name) : [name, ...list];
+    savePinned(next);
+    return next;
+  });
+}
+
+export function renamePinnedSnippet(oldName: string, newName: string): void {
+  if (oldName === newName) return;
+  pinnedSnippets.update((list) => {
+    if (!list.includes(oldName)) return list;
+    const next = list.map((n) => (n === oldName ? newName : n));
+    savePinned(next);
+    return next;
+  });
+}
+
+export function unpinSnippet(name: string): void {
+  pinnedSnippets.update((list) => {
+    if (!list.includes(name)) return list;
+    const next = list.filter((n) => n !== name);
+    savePinned(next);
+    return next;
+  });
+}
+
 /** One target host's slot in a running snippet's results panel. */
 export interface SnippetResultEntry {
   hostName: string;

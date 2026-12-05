@@ -39,6 +39,16 @@ function splitCsv(raw: string): string[] {
 
 export type FormResult = { ok: true; snippet: SnippetDto } | { ok: false; error: string };
 
+function extractCommandParams(command: string): string[] {
+  const found: string[] = [];
+  const re = /\{\{([a-zA-Z0-9_-]+)\}\}/g;
+  for (const m of command.matchAll(re)) {
+    const name = m[1];
+    if (name && !found.includes(name)) found.push(name);
+  }
+  return found;
+}
+
 /** Validate + build a `SnippetDto`, or return an error message. Mirrors the TUI's
  *  `to_snippet`: name and command are required; host is required when scope is
  *  'host' but kept if provided under 'global'; tags/params are split, trimmed, and
@@ -54,7 +64,9 @@ export function formToSnippet(f: SnippetFormFields): FormResult {
     return { ok: false, error: "Host is required when scope is 'host'" };
   }
   const tags = splitCsv(f.tags);
-  const params = splitCsv(f.params);
+  const manualParams = splitCsv(f.params);
+  const autoParams = extractCommandParams(command);
+  const params = [...new Set([...manualParams, ...autoParams])];
   return {
     ok: true,
     snippet: {
@@ -68,9 +80,12 @@ export function formToSnippet(f: SnippetFormFields): FormResult {
   };
 }
 
-/** A snippet's declared parameter names (drives the run dialog's prompts). */
+/** A snippet's declared parameter names (drives the run dialog's prompts).
+ *  Merges explicit `s.params` with any `{{name}}` placeholders found in `s.command`. */
 export function declaredParams(s: SnippetDto): string[] {
-  return s.params ?? [];
+  const manual = s.params ?? [];
+  const auto = extractCommandParams(s.command);
+  return [...new Set([...manual, ...auto])];
 }
 
 /** Case-insensitive substring filter over name / command / tags (mirrors the TUI's

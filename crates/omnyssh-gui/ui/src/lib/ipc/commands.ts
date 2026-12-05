@@ -67,6 +67,20 @@ export async function executeSnippet(
   if (res.status === 'error') throw new Error(res.error.message);
 }
 
+/** Query PM2 app names running on the selected hosts. */
+export async function listPm2Apps(hostNames: string[]): Promise<string[]> {
+  const res = await commands.listPm2Apps(hostNames);
+  if (res.status === 'error') throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Query app names supported by `/usr/local/bin/applogs` on the selected hosts. */
+export async function listApplogsApps(hostNames: string[]): Promise<string[]> {
+  const res = await commands.listApplogsApps(hostNames);
+  if (res.status === 'error') throw new Error(res.error.message);
+  return res.data;
+}
+
 /** Open a terminal for `hostName`, streaming raw output into `onOutput`; returns the
  *  public session id used by the write/resize/close wrappers (tech-gui.md §3.3/§4.2). */
 export async function terminalOpen(

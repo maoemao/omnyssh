@@ -8,7 +8,15 @@
   import type { SnippetDto } from '$lib/bindings';
   import { Surface, Chip, Icon, Button } from '$lib/theme';
   import { listSnippets, saveSnippet, deleteSnippet, executeSnippet } from '$lib/ipc/commands';
-  import { snippets, beginRun, failPendingRun } from '$lib/stores/snippets';
+  import {
+    snippets,
+    pinnedSnippets,
+    togglePinSnippet,
+    renamePinnedSnippet,
+    unpinSnippet,
+    beginRun,
+    failPendingRun
+  } from '$lib/stores/snippets';
   import { lastError } from '$lib/stores/notifications';
   import { filterSnippets, emptyForm, formFromSnippet } from './snippetForm';
   import SnippetEditor from './SnippetEditor.svelte';
@@ -24,7 +32,19 @@
 
   let query = $state('');
   let dialog = $state<Dialog | null>(null);
-  const filtered = $derived(filterSnippets($snippets, query));
+  const filtered = $derived.by(() => {
+    const matched = filterSnippets($snippets, query);
+    const pins = $pinnedSnippets;
+    if (pins.length === 0) return matched;
+    return [...matched].sort((a, b) => {
+      const ia = pins.indexOf(a.name);
+      const ib = pins.indexOf(b.name);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return 0;
+    });
+  });
 
   const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -49,7 +69,10 @@
     // Save the new entry before dropping the old name on a rename: a mid-way failure
     // then leaves a recoverable duplicate, never a lost snippet.
     await saveSnippet(snippet);
-    if (previousName && previousName !== snippet.name) await deleteSnippet(previousName);
+    if (previousName && previousName !== snippet.name) {
+      await deleteSnippet(previousName);
+      renamePinnedSnippet(previousName, snippet.name);
+    }
     snippets.set(await listSnippets());
     dialog = null;
   }
@@ -57,6 +80,7 @@
   async function confirmDelete(name: string): Promise<void> {
     try {
       await deleteSnippet(name);
+      unpinSnippet(name);
       snippets.set(await listSnippets());
     } catch (e) {
       lastError.set(message(e));
@@ -125,11 +149,15 @@
          key could throw each_key_duplicate and blank the whole screen. -->
     <ul class="min-h-0 flex-1 space-y-2 overflow-y-auto">
       {#each filtered as snippet, i (i)}
+        {@const pinned = $pinnedSnippets.includes(snippet.name)}
         <li>
           <Surface class="flex items-center gap-4 p-4">
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="truncate font-medium" title={snippet.name}>{snippet.name}</span>
+                {#if pinned}
+                  <Chip>pinned</Chip>
+                {/if}
                 <Chip>{snippet.scope === 'host' && snippet.host ? `host · ${snippet.host}` : 'global'}</Chip>
                 {#each snippet.tags ?? [] as tag, t (t)}
                   <Chip variant="outline">{tag}</Chip>
@@ -149,6 +177,16 @@
               >
                 <Icon name="play" size={12} />
                 Run
+              </button>
+              <button
+                type="button"
+                class="{iconBtn} {pinned ? 'bg-accent text-accent-fg hover:bg-accent hover:text-accent-fg' : ''}"
+                title={pinned ? `Unpin ${snippet.name}` : `Pin ${snippet.name}`}
+                aria-label={pinned ? `Unpin ${snippet.name}` : `Pin ${snippet.name}`}
+                aria-pressed={pinned}
+                onclick={() => togglePinSnippet(snippet.name)}
+              >
+                <Icon name="pin" size={14} />
               </button>
               <button type="button" class={iconBtn} title="Edit {snippet.name}" aria-label="Edit {snippet.name}" onclick={() => (dialog = { kind: 'edit', snippet })}>
                 <Icon name="edit" size={15} />

@@ -12,8 +12,15 @@
     label,
     onClose,
     backdropCloses = true,
+    maxWidth = 'max-w-lg',
     children
-  }: { label: string; onClose: () => void; backdropCloses?: boolean; children: Snippet } = $props();
+  }: {
+    label: string;
+    onClose: () => void;
+    backdropCloses?: boolean;
+    maxWidth?: string;
+    children: Snippet;
+  } = $props();
 
   // Dialogs can stack (the passphrase prompt opens on its own over any other):
   // Escape closes only the top one, and the one opened last is drawn on top.
@@ -48,7 +55,7 @@
   ></button>
 
   <div
-    class="relative flex max-h-[76vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-default bg-surface-raised shadow-soft"
+    class="relative flex max-h-[80vh] w-full {maxWidth} flex-col overflow-hidden rounded-2xl border border-default bg-surface-raised shadow-soft"
   >
     {@render children()}
   </div>

@@ -111,6 +111,42 @@ async executeSnippet(snippetName: string, hostNames: string[], params: Partial<{
 }
 },
 /**
+ * Query PM2 app names from one or more hosts so the snippet runner can offer a
+ * dropdown selector (ALL + each detected service) instead of manual typing.
+ */
+async listPm2Apps(hostNames: string[]) : Promise<Result<string[], CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_pm2_apps", { hostNames }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Query supported app names from `/usr/local/bin/applogs` on one or more hosts
+ * so `applogs {{app}} ...` snippets can populate the service dropdown automatically.
+ */
+async listApplogsApps(hostNames: string[]) : Promise<Result<string[], CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_applogs_apps", { hostNames }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Query supported app names from `/usr/local/bin/applogs` on one or more hosts
+ * so `applogs {{app}} ...` snippets can populate the service dropdown automatically.
+ */
+async listApplogsApps(hostNames: string[]) : Promise<Result<string[], CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_applogs_apps", { hostNames }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Open a terminal for `host_name`, streaming raw output into `on_output`. Returns
  * the public session id used by the write/resize/close commands (tech-gui.md §4.2).
  */

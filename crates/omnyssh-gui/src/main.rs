@@ -23,7 +23,9 @@ use commands::sftp::{
     list_local_dir, list_local_roots, preview_local_file, sftp_cancel, sftp_close, sftp_delete,
     sftp_download, sftp_list, sftp_mkdir, sftp_open, sftp_preview, sftp_rename, sftp_upload,
 };
-use commands::snippets::{delete_snippet, execute_snippet, list_snippets, save_snippet};
+use commands::snippets::{
+    delete_snippet, execute_snippet, list_applogs_apps, list_pm2_apps, list_snippets, save_snippet,
+};
 use commands::terminal::{
     terminal_close, terminal_open, terminal_paste, terminal_resize, terminal_write,
 };
@@ -101,6 +103,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             save_snippet,
             delete_snippet,
             execute_snippet,
+            list_pm2_apps,
+            list_applogs_apps,
             terminal_open,
             terminal_write,
             terminal_resize,

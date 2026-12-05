@@ -3,7 +3,7 @@
 //! hosts, substitutes only declared params, then runs the command on each host over a
 //! fresh SSH session and emits a `snippet-result` per host (§4.3).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
@@ -70,7 +70,8 @@ pub async fn execute_snippet(
             message: format!("snippet '{snippet_name}' not found"),
         })?;
 
-    let command = substitute_params(&snippet.command, snippet.params.as_deref(), &params);
+    let merged_params = collect_effective_params(&snippet.command, snippet.params.as_deref());
+    let command = substitute_params(&snippet.command, merged_params.as_deref(), &params);
 
     // Resolve full host records here; secret material stays backend-side (§3.4).
     let hosts = state.hosts_by_name(&host_names);
@@ -99,6 +100,176 @@ pub async fn execute_snippet(
         });
     }
     Ok(())
+}
+
+/// Query PM2 app names from one or more hosts so the snippet runner can offer a
+/// dropdown selector (ALL + each detected service) instead of manual typing.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_pm2_apps(
+    state: State<'_, GuiState>,
+    host_names: Vec<String>,
+) -> Result<Vec<String>, CommandError> {
+    let hosts = state.hosts_by_name(&host_names);
+    if hosts.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut handles = Vec::with_capacity(hosts.len());
+    for host in hosts {
+        handles.push(tauri::async_runtime::spawn(async move {
+            run_on_host(&host, "pm2 jlist 2>/dev/null").await.ok()
+        }));
+    }
+
+    let mut names = BTreeSet::new();
+    for handle in handles {
+        if let Ok(Some(stdout)) = handle.await {
+            for name in parse_pm2_jlist_names(&stdout) {
+                names.insert(name);
+            }
+        }
+    }
+    Ok(names.into_iter().collect())
+}
+
+/// Query supported app names from `/usr/local/bin/applogs` on one or more hosts
+/// so `applogs {{app}} ...` snippets can populate the service dropdown automatically.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_applogs_apps(
+    state: State<'_, GuiState>,
+    host_names: Vec<String>,
+) -> Result<Vec<String>, CommandError> {
+    let hosts = state.hosts_by_name(&host_names);
+    if hosts.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut handles = Vec::with_capacity(hosts.len());
+    for host in hosts {
+        handles.push(tauri::async_runtime::spawn(async move {
+            run_on_host(
+                &host,
+                "cat /usr/local/bin/applogs 2>/dev/null || command -v applogs >/dev/null && cat \"$(command -v applogs)\" 2>/dev/null",
+            )
+            .await
+            .ok()
+        }));
+    }
+
+    let mut ordered = Vec::new();
+    let mut seen = HashSet::new();
+    for handle in handles {
+        if let Ok(Some(stdout)) = handle.await {
+            for name in parse_applogs_script_apps(&stdout) {
+                if seen.insert(name.clone()) {
+                    ordered.push(name);
+                }
+            }
+        }
+    }
+    Ok(ordered)
+}
+
+fn parse_applogs_script_apps(script: &str) -> Vec<String> {
+    // 1. Prefer the explicit usage list: `applogs <all|ai50|github|...>`
+    for line in script.lines() {
+        if let Some(pos) = line.find("applogs <") {
+            let rest = &line[pos + "applogs <".len()..];
+            if let Some(end) = rest.find('>') {
+                let items: Vec<String> = rest[..end]
+                    .split('|')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+                    .map(String::from)
+                    .collect();
+                if !items.is_empty() {
+                    return items;
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: parse `case ... in` branch patterns
+    let mut apps = Vec::new();
+    let mut in_case = false;
+    for line in script.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("case ") {
+            in_case = true;
+            continue;
+        }
+        if trimmed == "esac" {
+            break;
+        }
+        if !in_case || trimmed.starts_with('#') || trimmed.starts_with('*') {
+            continue;
+        }
+        if let Some(close) = trimmed.find(')') {
+            let pattern = trimmed[..close].trim();
+            if pattern.is_empty() || pattern.contains(' ') {
+                continue;
+            }
+            for token in pattern.split('|') {
+                let name = token.trim();
+                if !name.is_empty()
+                    && !name.eq_ignore_ascii_case("all")
+                    && name != "*"
+                    && !apps.iter().any(|existing: &String| existing == name)
+                {
+                    apps.push(name.to_string());
+                }
+            }
+        }
+    }
+    apps
+}
+
+fn parse_pm2_jlist_names(stdout: &str) -> Vec<String> {
+    let Some(start) = stdout.find('[') else {
+        return Vec::new();
+    };
+    let Some(end) = stdout.rfind(']') else {
+        return Vec::new();
+    };
+    if end < start {
+        return Vec::new();
+    }
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str(&stdout[start..=end]) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|item| item.get("name")?.as_str().map(str::trim).map(String::from))
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+fn collect_effective_params(command: &str, declared: Option<&[String]>) -> Option<Vec<String>> {
+    let mut out: Vec<String> = declared.map(|d| d.to_vec()).unwrap_or_default();
+    let mut rest = command;
+    while let Some(open) = rest.find("{{") {
+        let after = &rest[open + 2..];
+        let Some(close) = after.find("}}") else {
+            break;
+        };
+        let name = after[..close].trim();
+        if !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            && !out.iter().any(|existing| existing == name)
+        {
+            out.push(name.to_string());
+        }
+        rest = &after[close + 2..];
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 /// Load the snippet list off the async worker (parsing is blocking I/O).
